@@ -11,13 +11,25 @@ import { OverlayProvider } from '@/components/Overlay/OverlayProvider';
 import { AudioProvider } from '@/contexts/AudioContext';
 import { MiniPlayer } from '@/components/BottomSheet/MiniPlayer';
 import { useRouter } from 'expo-router';
-import { useAudio } from '@/contexts/AudioContext';
+import { useAudioState } from '@/contexts/AudioContext';
+import { useTrackPlayerSync } from '@/hooks/useTrackPlayerSync';
+
+// Register the RNTP headless service for Android background remote controls
+try {
+    const TrackPlayer = require('react-native-track-player').default;
+    TrackPlayer.registerPlaybackService(() => require('@/services/TrackPlayerService'));
+} catch (e) {
+    // Not available in Expo Go — safe to ignore
+}
 
 function AnimatedStack() {
   const { scale } = useRootScale();
   const router = useRouter();
-  const { currentSong, isPlaying, togglePlayPause } = useAudio();
+  const { currentSong, isPlaying, togglePlayPause } = useAudioState();
   const segments = useSegments();
+
+  // 🔔 Sync current song → Android media notification
+  useTrackPlayerSync();
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
 
   useEffect(() => {

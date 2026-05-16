@@ -1,5 +1,4 @@
 import * as SQLite from 'expo-sqlite';
-import { Platform } from 'react-native';
 
 export interface DatabaseSong {
     id: string;
@@ -30,10 +29,27 @@ export interface DatabaseGenre {
     name: string;
 }
 
-// Function to open the database
-export const getDB = async () => {
-    // expo-sqlite uses asynchronous API in latest versions
-    return await SQLite.openDatabaseAsync('musiclibrary.db');
+// ─── Singleton DB connection ─────────────────────────────────────────────────
+// Calling openDatabaseAsync() multiple times creates separate connections.
+// When the old one is GC'd mid-query it causes NullPointerException on Android.
+// We keep one open connection for the lifetime of the app.
+
+let _db: SQLite.SQLiteDatabase | null = null;
+let _dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
+
+export const getDB = async (): Promise<SQLite.SQLiteDatabase> => {
+    if (_db) return _db;
+
+    // Prevent multiple parallel opens racing each other
+    if (_dbPromise) return _dbPromise;
+
+    _dbPromise = SQLite.openDatabaseAsync('musiclibrary.db').then(db => {
+        _db = db;
+        _dbPromise = null;
+        return db;
+    });
+
+    return _dbPromise;
 };
 
 // Initialize the database schema
@@ -86,7 +102,7 @@ export const initDB = async () => {
 
 /**
  * Clears all data from the database tables without dropping them.
- * Use before a forced resync to ensure stale "Unknown" entries are replaced.
+ * Reuses the existing singleton connection — does NOT close/reopen it.
  */
 export const clearDB = async () => {
     try {
@@ -105,3 +121,4 @@ export const clearDB = async () => {
         console.error('[MusicDB] Failed to clear database:', error);
     }
 };
+

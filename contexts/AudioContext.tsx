@@ -1,4 +1,6 @@
-import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { AppState, AppStateStatus } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Audio, AVPlaybackStatus } from 'expo-av';
 import { songs } from '@/data/songs.json';
 import { getCachedSongs, syncDeviceSongs } from '@/services/mediaScanner';
@@ -26,45 +28,62 @@ export interface Song {
     duration?: number;
 }
 
-interface AudioContextType {
-    sound: Audio.Sound | null;
-    isPlaying: boolean;
-    currentSong: Song | null;
-    allSongs: Song[];
+interface AudioLibraryContextType {
     librarySongs: Song[];
     artists: any[];
     albums: any[];
     genres: any[];
     syncProgress: { current: number, total: number };
-    loadDeviceSongs: (forceSync?: boolean) => Promise<void>;
-    position: number;
-    duration: number;
+    loadDeviceSongs: (forceSync?: boolean) => Promise<any>;
+}
+
+interface AudioPlaybackStatusContextType {
+    sound: Audio.Sound | null;
+    isPlaying: boolean;
+    currentSong: Song | null;
     repeatMode: 'off' | 'all' | 'one';
     isShuffle: boolean;
     queue: Song[];
+    isAutoplay: boolean;
+    volume: number;
+}
+
+interface AudioControlContextType {
     setRepeatMode: (mode: 'off' | 'all' | 'one') => void;
     setIsShuffle: (isShuffle: boolean) => void;
+    setIsAutoplay: (isAutoplay: boolean) => void;
     toggleShuffle: () => void;
     toggleRepeatMode: () => void;
-    isAutoplay: boolean;
-    setIsAutoplay: (isAutoplay: boolean) => void;
     toggleAutoplay: () => void;
     playSound: (song: Song) => Promise<void>;
     pauseSound: () => Promise<void>;
     togglePlayPause: () => Promise<void>;
     playNextSong: () => Promise<void>;
     playPreviousSong: () => Promise<void>;
-    volume: number;
     setVolume: (volume: number) => Promise<void>;
     seekTo: (position: number) => Promise<void>;
 }
 
-const AudioContext = createContext<AudioContextType | undefined>(undefined);
+interface AudioProgressContextType {
+    position: number;
+    duration: number;
+}
+
+const AudioLibraryContext = createContext<AudioLibraryContextType | undefined>(undefined);
+const AudioStatusContext = createContext<AudioPlaybackStatusContextType | undefined>(undefined);
+const AudioControlContext = createContext<AudioControlContextType | undefined>(undefined);
+const AudioProgressContext = createContext<AudioProgressContextType | undefined>(undefined);
+
+const STORAGE_KEYS = {
+    LAST_SONG_ID: 'apple_music_last_song_id',
+    LAST_POSITION: 'apple_music_last_position',
+};
 
 export function AudioProvider({ children }: { children: React.ReactNode }) {
     const [sound, setSound] = useState<Audio.Sound | null>(null);
     const [isPlaying, setIsPlaying] = useState(false);
     const [currentSong, setCurrentSong] = useState<Song | null>(null);
+    // Progress state isolated from main AudioProvider to prevent app-wide re-renders
     const [position, setPosition] = useState(0);
     const [duration, setDuration] = useState(0);
     const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
@@ -73,6 +92,13 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     const [queue, setQueue] = useState<Song[]>([]);
     const [volume, setVolumeState] = useState(0.7);
     const isInternalUpdate = useRef(false);
+    const lastSaveTime = useRef(0);
+    const syncLock = useRef(false);
+    const isInitialized = useRef(false);
+    const soundRef = useRef<Audio.Sound | null>(null);
+    const loadingRequestRef = useRef<string | null>(null);
+    const isPlayingRef = useRef(false);
+    const durationRef = useRef(0);
 
     const [librarySongs, setLibrarySongs] = useState<Song[]>([]);
     const [artists, setArtists] = useState<any[]>([]);
@@ -81,49 +107,83 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     const [isLoadingSongs, setIsLoadingSongs] = useState(false);
     const [syncProgress, setSyncProgress] = useState({ current: 0, total: 0 });
 
-    const loadDeviceSongs = async (forceSync = false) => {
-        if (isLoadingSongs) return;
-
+    const loadDeviceSongs = useCallback(async (forceSync = false) => {
+        if (syncLock.current) return;
+        syncLock.current = true;
         setIsLoadingSongs(true);
-        try {
-            // ALWAYS initialize DB tables first before any query
-            await initDB();
 
-            // Fetch cached songs from SQLite immediately to reduce loading time
+        try {
+            await initDB();
             let cached = await getCachedSongs();
             setLibrarySongs(cached);
 
-            // Trigger sync if forced or if library is completely empty
             if (forceSync || cached.length === 0) {
-                if (forceSync) {
-                    // Wipe stale data so we don't keep "Unknown" entries from previous incomplete scans
-                    await clearDB();
-                }
+                if (forceSync) await clearDB();
+                
                 await syncDeviceSongs((count, total) => {
                     setSyncProgress({ current: count, total });
                 });
-
-                // Refetch after sync
+                
                 cached = await getCachedSongs();
                 setLibrarySongs(cached);
             }
 
-            // Fetch categorized data from the DB
             const [artistList, albumList, genreList] = await Promise.all([
                 getArtists(),
                 getAlbums(),
                 getGenres(),
             ]);
+            
             setArtists(artistList);
             setAlbums(albumList);
             setGenres(genreList);
+
+            return { library: cached, artists: artistList, albums: albumList, genres: genreList };
         } catch (error) {
             console.error('Failed to load device songs:', error);
+            return null;
         } finally {
+            syncLock.current = false;
             setIsLoadingSongs(false);
             setSyncProgress({ current: 0, total: 0 });
         }
-    };
+    }, []); // Removed isLoadingSongs dependency to prevent re-creation
+
+    const savePlaybackState = useCallback(async (songId: string | number, pos: number) => {
+        try {
+            await Promise.all([
+                AsyncStorage.setItem(STORAGE_KEYS.LAST_SONG_ID, songId.toString()),
+                AsyncStorage.setItem(STORAGE_KEYS.LAST_POSITION, pos.toString()),
+            ]);
+            lastSaveTime.current = Date.now();
+        } catch (e) {
+            console.error('Failed to save playback state:', e);
+        }
+    }, []);
+
+    const restorePlaybackState = useCallback(async (availableSongs: Song[]) => {
+        try {
+            const [savedId, savedPos] = await Promise.all([
+                AsyncStorage.getItem(STORAGE_KEYS.LAST_SONG_ID),
+                AsyncStorage.getItem(STORAGE_KEYS.LAST_POSITION),
+            ]);
+
+            if (savedId) {
+                const songId = isNaN(Number(savedId)) ? savedId : Number(savedId);
+                const song = availableSongs.find(s => s.id === songId);
+                
+                if (song) {
+                    setCurrentSong(song);
+                    if (savedPos) {
+                        const pos = parseInt(savedPos, 10);
+                        setPosition(pos);
+                    }
+                }
+            }
+        } catch (e) {
+            console.error('Failed to restore playback state:', e);
+        }
+    }, []);
 
     // Initialize queue on mount or when shuffle changes
     useEffect(() => {
@@ -151,6 +211,8 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     useEffect(() => {
+        if (isInitialized.current) return;
+
         const setupAudio = async () => {
             try {
                 await Audio.setAudioModeAsync({
@@ -159,25 +221,29 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
                     shouldDuckAndroid: true,
                 });
 
-                // Get initial system volume safely
                 if (VolumeManager && typeof VolumeManager.getVolume === 'function') {
                     const initialVolume = await VolumeManager.getVolume();
                     const vol = typeof initialVolume === 'number' ? initialVolume : initialVolume.volume;
                     setVolumeState(vol);
-
-                    // Hide native volume HUD on iOS safely
                     if (typeof VolumeManager.showNativeVolumeUI === 'function') {
                         VolumeManager.showNativeVolumeUI({ enabled: false });
                     }
                 }
+
+                const { library } = await loadDeviceSongs() || { library: [] };
+                const allAvailableSongs = [...songs, ...library];
+                await restorePlaybackState(allAvailableSongs);
+
+                isInitialized.current = true;
             } catch (error) {
-                console.error('Error setting up audio mode or volume:', error);
+                console.error('Error setting up audio:', error);
             }
         };
 
         setupAudio();
+    }, [loadDeviceSongs, restorePlaybackState]);
 
-        // Subscribe to volume changes safely
+    useEffect(() => {
         let volumeListener: any;
         if (VolumeManager && typeof VolumeManager.addVolumeListener === 'function') {
             volumeListener = VolumeManager.addVolumeListener((result: any) => {
@@ -189,24 +255,32 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
                 setVolumeState(newVolume);
             });
         }
-
         return () => {
-            if (volumeListener && typeof volumeListener.remove === 'function') {
-                volumeListener.remove();
-            }
-            if (VolumeManager && typeof VolumeManager.showNativeVolumeUI === 'function') {
-                VolumeManager.showNativeVolumeUI({ enabled: true });
-            }
+            if (volumeListener?.remove) volumeListener.remove();
         };
     }, []);
 
-    const toggleShuffle = () => setIsShuffle(!isShuffle);
-    const toggleAutoplay = () => setIsAutoplay(!isAutoplay);
-    const toggleRepeatMode = () => {
+    useEffect(() => {
+        const appStateListener = AppState.addEventListener('change', async (nextAppState: AppStateStatus) => {
+            if (nextAppState.match(/inactive|background/) && currentSong) {
+                // Use a ref or simple variable to get latest position safely without effect dependencies
+                await savePlaybackState(currentSong.id, position);
+            }
+        });
+        return () => {
+            appStateListener.remove();
+        };
+    }, [currentSong, position, savePlaybackState]);
+
+    const toggleShuffle = useCallback(() => setIsShuffle(prev => !prev), []);
+    const toggleAutoplay = useCallback(() => setIsAutoplay(prev => !prev), []);
+    const toggleRepeatMode = useCallback(() => {
         const modes: ('off' | 'all' | 'one')[] = ['off', 'all', 'one'];
-        const currentIndex = modes.indexOf(repeatMode);
-        setRepeatMode(modes[(currentIndex + 1) % modes.length]);
-    };
+        setRepeatMode(prev => {
+            const currentIndex = modes.indexOf(prev);
+            return modes[(currentIndex + 1) % modes.length];
+        });
+    }, []);
 
     const playNextSong = useCallback(async () => {
         if (repeatMode === 'one') {
@@ -234,16 +308,38 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
     const onPlaybackStatusUpdate = useCallback(async (status: AVPlaybackStatus) => {
         if (!status.isLoaded) return;
 
+        // Position update happens every frame (~16ms)
         setPosition(status.positionMillis);
-        setDuration(status.durationMillis || 0);
-        setIsPlaying(status.isPlaying);
+        
+        // Only update duration if it has actually changed to save renders
+        if (status.durationMillis && status.durationMillis !== durationRef.current) {
+            durationRef.current = status.durationMillis;
+            setDuration(status.durationMillis);
+        }
+
+        // Only update isPlaying if the status has actually flipped
+        if (status.isPlaying !== isPlayingRef.current) {
+            isPlayingRef.current = status.isPlaying;
+            setIsPlaying(status.isPlaying);
+        }
+
+        // --- PERIODIC SAVE (Every 10 seconds) ---
+        if (status.isPlaying && currentSong) {
+            const now = Date.now();
+            if (now - lastSaveTime.current > 10000) {
+                savePlaybackState(currentSong.id, status.positionMillis);
+            }
+        }
 
         // Check if the song has finished and isn't already loading the next song
-        if (status.didJustFinish && !status.isPlaying) {
+        if (status.didJustFinish) {
+            // Immediately stop progress updates
+            isPlayingRef.current = false;
+            setIsPlaying(false);
             console.log('Song finished, playing next song'); // Debug log
             await playNextSong();
         }
-    }, [playNextSong]);
+    }, [playNextSong, currentSong, savePlaybackState]);
 
     useEffect(() => {
         if (sound) {
@@ -251,7 +347,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
         }
     }, [onPlaybackStatusUpdate, sound]);
 
-    const playSound = async (song: Song) => {
+    const playSound = useCallback(async (song: Song) => {
         const audioUri = song.uri || song.mp4_link;
 
         if (!audioUri) {
@@ -259,12 +355,20 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
             return;
         }
 
+        const requestId = Math.random().toString(36).substring(7);
+        loadingRequestRef.current = requestId;
+
         try {
-            // If there's already a sound playing, stop it
-            if (sound) {
-                await sound.unloadAsync();
-                setSound(null); // Clear previous sound immediately
+            // ALWAYS clean up existing sound synchronously through ref to prevent race conditions
+            if (soundRef.current) {
+                const oldSound = soundRef.current;
+                soundRef.current = null;
+                setSound(null);
+                await oldSound.unloadAsync();
             }
+
+            // If another play request came in while we were unloading, abort this one
+            if (loadingRequestRef.current !== requestId) return;
 
             const { sound: newSound } = await Audio.Sound.createAsync(
                 { uri: audioUri },
@@ -272,51 +376,69 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
                 onPlaybackStatusUpdate
             );
 
+            // Double check request ID again after the async create call
+            if (loadingRequestRef.current !== requestId) {
+                await newSound.unloadAsync();
+                return;
+            }
+
+            soundRef.current = newSound;
             setSound(newSound);
             setCurrentSong(song);
+            isPlayingRef.current = true;
             setIsPlaying(true);
             await newSound.playAsync();
         } catch (error) {
             console.error('Error playing sound:', error);
         }
-    };
+    }, [volume, onPlaybackStatusUpdate]);
 
-    const pauseSound = async () => {
+    const pauseSound = useCallback(async () => {
         if (sound) {
-            const status = await sound.getStatusAsync();
-            if (status.isLoaded) {
-                await sound.pauseAsync();
-                setIsPlaying(false);
+            // Optimistic UI update
+            isPlayingRef.current = false;
+            setIsPlaying(false);
+
+            try {
+                const status = await sound.getStatusAsync();
+                if (status.isLoaded) {
+                    await sound.pauseAsync();
+                    
+                    // SAVE IMMEDIATELY ON PAUSE
+                    if (currentSong) {
+                        savePlaybackState(currentSong.id, status.positionMillis);
+                    }
+                }
+            } catch (e) {
+                console.error('Error pausing:', e);
             }
         }
-    };
+    }, [sound, currentSong, savePlaybackState]);
 
-    const togglePlayPause = async () => {
+    const togglePlayPause = useCallback(async () => {
         if (!currentSong) return;
 
         // specific check for unloaded sound
         if (sound) {
-            const status = await sound.getStatusAsync();
-            if (!status.isLoaded) {
-                // If sound exists but is not loaded, try to reload/play the current song
-                await playSound(currentSong);
-                return;
+            // Check if sound is actually playing using the REF (more reliable/instant than state)
+            if (isPlayingRef.current) {
+                // Optimistically set to False
+                isPlayingRef.current = false;
+                setIsPlaying(false);
+                await sound.pauseAsync();
+            } else {
+                // Optimistically set to True
+                isPlayingRef.current = true;
+                setIsPlaying(true);
+                await sound.playAsync();
             }
         } else {
             // If no sound object but we have currentSong, play it
             await playSound(currentSong);
-            return;
         }
+    }, [currentSong, sound, playSound]);
 
-        if (isPlaying) {
-            await pauseSound();
-        } else {
-            await sound.playAsync();
-            setIsPlaying(true);
-        }
-    };
-
-    const setVolume = async (newVolume: number) => {
+    const setVolume = useCallback(async (newVolume: number) => {
         isInternalUpdate.current = true;
         setVolumeState(newVolume);
 
@@ -339,9 +461,9 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
                 console.error('Error setting volume:', err);
             }
         }
-    };
+    }, [sound]);
 
-    const seekTo = async (newPosition: number) => {
+    const seekTo = useCallback(async (newPosition: number) => {
         if (sound) {
             try {
                 const status = await sound.getStatusAsync();
@@ -353,7 +475,7 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
                 console.error('Error seeking:', err);
             }
         }
-    };
+    }, [sound]);
 
     const playPreviousSong = useCallback(async () => {
         const currentList = librarySongs.some(s => s.id === currentSong?.id) ? librarySongs : songs;
@@ -365,48 +487,115 @@ export function AudioProvider({ children }: { children: React.ReactNode }) {
         await playSound(previousSong);
     }, [currentSong, librarySongs, songs]);
 
+    const libraryValue = useMemo(() => ({
+        librarySongs,
+        artists,
+        albums,
+        genres,
+        syncProgress,
+        loadDeviceSongs,
+    }), [librarySongs, artists, albums, genres, syncProgress, loadDeviceSongs]);
+
+    const statusValue = useMemo(() => ({
+        sound,
+        isPlaying,
+        currentSong,
+        repeatMode,
+        isShuffle,
+        isAutoplay,
+        queue,
+        volume,
+    }), [
+        sound, isPlaying, currentSong, repeatMode,
+        isShuffle, isAutoplay, queue, volume
+    ]);
+
+    const controlValue = useMemo(() => ({
+        setRepeatMode,
+        setIsShuffle,
+        setIsAutoplay,
+        toggleShuffle,
+        toggleAutoplay,
+        toggleRepeatMode,
+        playSound,
+        pauseSound,
+        togglePlayPause,
+        playNextSong,
+        playPreviousSong,
+        setVolume,
+        seekTo,
+    }), [
+        setRepeatMode, setIsShuffle, setIsAutoplay, toggleShuffle,
+        toggleAutoplay, toggleRepeatMode, playSound, pauseSound,
+        togglePlayPause, playNextSong, playPreviousSong, setVolume, seekTo
+    ]);
+
+    const progressValue = useMemo(() => ({
+        position,
+        duration,
+    }), [position, duration]);
+
     return (
-        <AudioContext.Provider value={{
-            sound,
-            isPlaying,
-            currentSong,
-            allSongs: songs,
-            librarySongs,
-            artists,
-            albums,
-            genres,
-            syncProgress,
-            loadDeviceSongs,
-            position,
-            duration,
-            repeatMode,
-            isShuffle,
-            isAutoplay,
-            queue,
-            setRepeatMode,
-            setIsShuffle,
-            setIsAutoplay,
-            toggleShuffle,
-            toggleAutoplay,
-            toggleRepeatMode,
-            playSound,
-            pauseSound,
-            togglePlayPause,
-            playNextSong,
-            playPreviousSong,
-            volume,
-            setVolume,
-            seekTo,
-        }}>
-            {children}
-        </AudioContext.Provider>
+        <AudioLibraryContext.Provider value={libraryValue}>
+            <AudioStatusContext.Provider value={statusValue}>
+                <AudioControlContext.Provider value={controlValue}>
+                    <AudioProgressContext.Provider value={progressValue}>
+                        {children}
+                    </AudioProgressContext.Provider>
+                </AudioControlContext.Provider>
+            </AudioStatusContext.Provider>
+        </AudioLibraryContext.Provider>
     );
 }
 
-export function useAudio() {
-    const context = useContext(AudioContext);
+export function useAudioLibrary() {
+    const context = useContext(AudioLibraryContext);
     if (context === undefined) {
-        throw new Error('useAudio must be used within an AudioProvider');
+        throw new Error('useAudioLibrary must be used within an AudioProvider');
     }
     return context;
+}
+
+export function useAudioControls() {
+    const context = useContext(AudioControlContext);
+    if (context === undefined) {
+        throw new Error('useAudioControls must be used within an AudioProvider');
+    }
+    return context;
+}
+
+export function useAudioStatus() {
+    const context = useContext(AudioStatusContext);
+    if (context === undefined) {
+        throw new Error('useAudioStatus must be used within an AudioProvider');
+    }
+    return context;
+}
+
+// Keep useAudioState for backward compatibility, returns Status + Controls
+export function useAudioState() {
+    const status = useAudioStatus();
+    const controls = useAudioControls();
+    return useMemo(() => ({ ...status, ...controls }), [status, controls]);
+}
+
+export function useAudioProgress() {
+    const context = useContext(AudioProgressContext);
+    if (context === undefined) {
+        throw new Error('useAudioProgress must be used within an AudioProvider');
+    }
+    return context;
+}
+
+export function useAudio() {
+    const library = useAudioLibrary();
+    const playback = useAudioState();
+    const progress = useAudioProgress();
+    
+    return useMemo(() => ({
+        ...library,
+        ...playback,
+        ...progress,
+        allSongs: songs,
+    }), [library, playback, progress]);
 }

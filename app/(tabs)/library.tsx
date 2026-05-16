@@ -1,17 +1,17 @@
 import { View, Text, FlatList, TouchableOpacity, StyleSheet } from 'react-native';
-import React, { useEffect } from 'react';
-import { useAudio } from '@/contexts/AudioContext';
+import React, { useEffect, useCallback } from 'react';
+import { useAudioLibrary, useAudioControls } from '@/contexts/AudioContext';
 import { useThemeColor } from '@/hooks/useThemeColor';
 
-export default function LibraryScreen() {
-    const { librarySongs, loadDeviceSongs, playSound } = useAudio();
-    const backgroundColor = useThemeColor({}, 'background');
-    const textColor = useThemeColor({}, 'text');
-
-    useEffect(() => {
-        loadDeviceSongs();
-    }, []);
-
+const SongListItem = React.memo(({ 
+    item, 
+    onPress, 
+    textColor 
+}: { 
+    item: any, 
+    onPress: (item: any) => void, 
+    textColor: string 
+}) => {
     const formatDuration = (ms: number | undefined) => {
         if (!ms) return '0:00';
         const totalSeconds = Math.floor(ms / 1000);
@@ -20,10 +20,10 @@ export default function LibraryScreen() {
         return `${minutes}:${seconds.toString().padStart(2, '0')}`;
     };
 
-    const renderItem = ({ item }: { item: any }) => (
+    return (
         <TouchableOpacity
             style={[styles.songItem, { borderBottomColor: textColor + '20' }]}
-            onPress={() => playSound(item)}
+            onPress={() => onPress(item)}
         >
             <View style={styles.songInfo}>
                 <Text style={[styles.title, { color: textColor }]} numberOfLines={1}>
@@ -40,6 +40,25 @@ export default function LibraryScreen() {
             </Text>
         </TouchableOpacity>
     );
+});
+
+export default function LibraryScreen() {
+    const { librarySongs, loadDeviceSongs } = useAudioLibrary();
+    const { playSound } = useAudioControls();
+    const backgroundColor = useThemeColor({}, 'background');
+    const textColor = useThemeColor({}, 'text');
+
+    useEffect(() => {
+        loadDeviceSongs();
+    }, []);
+
+    const renderItem = useCallback(({ item }: { item: any }) => (
+        <SongListItem 
+            item={item} 
+            onPress={playSound} 
+            textColor={textColor} 
+        />
+    ), [playSound, textColor]);
 
     return (
         <View style={[{ flex: 1, backgroundColor }]}>
@@ -49,6 +68,16 @@ export default function LibraryScreen() {
                 renderItem={renderItem}
                 onEndReached={() => loadDeviceSongs(true)}
                 onEndReachedThreshold={0.5}
+                // Optimization props
+                getItemLayout={(_, index) => ({
+                    length: 64, // approximate height of songItem
+                    offset: 64 * index,
+                    index,
+                })}
+                initialNumToRender={15}
+                maxToRenderPerBatch={10}
+                windowSize={10}
+                removeClippedSubviews={true}
                 ListHeaderComponent={
                     <View style={styles.header}>
                         <Text style={[styles.headerText, { color: textColor }]}>Local Music</Text>
@@ -81,6 +110,7 @@ const styles = StyleSheet.create({
         paddingVertical: 12,
         paddingHorizontal: 20,
         borderBottomWidth: StyleSheet.hairlineWidth,
+        height: 64, // Explicit height for getItemLayout consistency
     },
     songInfo: {
         flex: 1,

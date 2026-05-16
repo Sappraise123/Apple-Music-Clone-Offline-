@@ -1,13 +1,11 @@
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { View as ThemedView, StyleSheet, Image, Pressable, Dimensions, ScrollView, View } from 'react-native';
-import { StatusBar } from 'expo-status-bar';
 import { ThemedText } from '@/components/ThemedText';
-// import { ThemedView } from '@/components/ThemedView';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
-import { Audio } from 'expo-av';
-import { useEffect, useState, useCallback, useRef } from 'react';
-import { useAudio } from '@/contexts/AudioContext';
+import { useAudioState, useAudioProgress } from '@/contexts/AudioContext';
 import { useBluetoothDevice } from '@/hooks/useBluetoothDevice';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 // Safe import for Slider
 let Slider: any = null;
@@ -17,9 +15,6 @@ try {
     console.warn('Slider native module not found.');
 }
 const { width } = Dimensions.get('window');
-import {
-    useSafeAreaInsets,
-} from 'react-native-safe-area-context';
 
 function shadeColor(color: string, percent: number): string {
     const R = parseInt(color.substring(1, 3), 16);
@@ -45,17 +40,79 @@ interface ExpandedPlayerProps {
     scrollComponent?: (props: any) => React.ReactElement;
 }
 
+function formatTime(millis: number) {
+    const minutes = Math.floor(millis / 60000);
+    const seconds = ((millis % 60000) / 1000).toFixed(0);
+    return `${minutes}:${Number(seconds) < 10 ? '0' : ''}${seconds}`;
+}
+
+const PlaybackProgress = React.memo(() => {
+    const { position, duration } = useAudioProgress();
+    const { seekTo } = useAudioState();
+    const [isSeeking, setIsSeeking] = useState(false);
+    const [seekPosition, setSeekPosition] = useState(0);
+
+    const progressMillis = isSeeking ? seekPosition : position;
+    const progressPercent = duration > 0 ? (progressMillis / duration) * 100 : 0;
+
+    return (
+        <>
+            <ThemedView style={styles.progressBarContainer}>
+                {Slider ? (
+                    <Slider
+                        style={styles.progressSlider}
+                        minimumValue={0}
+                        maximumValue={duration}
+                        value={isSeeking ? seekPosition : position}
+                        onSlidingStart={() => setIsSeeking(true)}
+                        onValueChange={(val: number) => setSeekPosition(val)}
+                        onSlidingComplete={async (val: number) => {
+                            await seekTo(val);
+                            setIsSeeking(false);
+                        }}
+                        minimumTrackTintColor="#fff"
+                        maximumTrackTintColor="rgba(255, 255, 255, 0.2)"
+                        thumbTintColor="#fff"
+                    />
+                ) : (
+                    <ThemedView style={styles.progressBar}>
+                        <ThemedView
+                            style={[
+                                styles.progress,
+                                { width: `${progressPercent}%` }
+                            ]}
+                        />
+                    </ThemedView>
+                )}
+                <PlaybackTime isSeeking={isSeeking} seekPosition={seekPosition} />
+            </ThemedView>
+        </>
+    );
+});
+
+const PlaybackTime = React.memo(({ isSeeking, seekPosition }: { isSeeking: boolean, seekPosition: number }) => {
+    const { position, duration } = useAudioProgress();
+    const currentPos = isSeeking ? seekPosition : position;
+
+    return (
+        <ThemedView style={styles.timeContainer}>
+            <ThemedText style={styles.timeText}>
+                {formatTime(currentPos)}
+            </ThemedText>
+            <ThemedText style={styles.timeText}>
+                -{formatTime(Math.max(0, duration - currentPos))}
+            </ThemedText>
+        </ThemedView>
+    );
+});
+
 export function ExpandedPlayer({ scrollComponent }: ExpandedPlayerProps) {
     const ScrollComponentToUse = scrollComponent || ScrollView;
 
     const {
         isPlaying,
-        position,
-        duration,
         togglePlayPause,
-        sound,
         currentSong,
-        allSongs,
         playSound,
         playNextSong,
         playPreviousSong,
@@ -68,43 +125,17 @@ export function ExpandedPlayer({ scrollComponent }: ExpandedPlayerProps) {
         toggleAutoplay,
         volume,
         setVolume,
-        seekTo
-    } = useAudio();
+        // seekTo (not needed here anymore)
+    } = useAudioState();
     const bluetoothDevice = useBluetoothDevice();
     const insets = useSafeAreaInsets();
     const [showQueue, setShowQueue] = useState(false);
-    const [isSeeking, setIsSeeking] = useState(false);
-    const [seekPosition, setSeekPosition] = useState(0);
 
     const colorToUse = currentSong?.artwork_bg_color || "#000000";
     const colors = [colorToUse, shadeColor(colorToUse, -50)];
 
-    const handleSkipForward = async () => {
-        if (sound) {
-            await sound.setPositionAsync(Math.min(duration, position + 10000));
-        }
-    };
-
-    const handleSkipBackward = async () => {
-        if (sound) {
-            await sound.setPositionAsync(Math.max(0, position - 10000));
-        }
-    };
-
-    const formatTime = (millis: number) => {
-        const minutes = Math.floor(millis / 60000);
-        const seconds = ((millis % 60000) / 1000).toFixed(0);
-        return `${minutes}:${Number(seconds) < 10 ? '0' : ''}${seconds}`;
-    };
-
-    const progressMillis = isSeeking ? seekPosition : position;
-    const progressPercent = duration > 0 ? (progressMillis / duration) * 100 : 0;
-
     // Add sample lyrics (you should get this from your song data)
-    const lyrics = [
-        "",
-        
-    ];
+    const lyrics = [""];
 
     return (
         <LinearGradient
@@ -264,42 +295,7 @@ export function ExpandedPlayer({ scrollComponent }: ExpandedPlayerProps) {
 
             {/* Bottom Section - Fixed Controls */}
             <ThemedView style={styles.bottomSection}>
-                <ThemedView style={styles.progressBarContainer}>
-                    {Slider ? (
-                        <Slider
-                            style={styles.progressSlider}
-                            minimumValue={0}
-                            maximumValue={duration}
-                            value={isSeeking ? seekPosition : position}
-                            onSlidingStart={() => setIsSeeking(true)}
-                            onValueChange={(val: number) => setSeekPosition(val)}
-                            onSlidingComplete={async (val: number) => {
-                                await seekTo(val);
-                                setIsSeeking(false);
-                            }}
-                            minimumTrackTintColor="#fff"
-                            maximumTrackTintColor="rgba(255, 255, 255, 0.2)"
-                            thumbTintColor="#fff"
-                        />
-                    ) : (
-                        <ThemedView style={styles.progressBar}>
-                            <ThemedView
-                                style={[
-                                    styles.progress,
-                                    { width: `${progressPercent}%` }
-                                ]}
-                            />
-                        </ThemedView>
-                    )}
-                    <ThemedView style={styles.timeContainer}>
-                        <ThemedText style={styles.timeText}>
-                            {formatTime(isSeeking ? seekPosition : position)}
-                        </ThemedText>
-                        <ThemedText style={styles.timeText}>
-                            -{formatTime(Math.max(0, duration - (isSeeking ? seekPosition : position)))}
-                        </ThemedText>
-                    </ThemedView>
-                </ThemedView>
+                <PlaybackProgress />
 
                 <ThemedView style={styles.playbackControls}>
                     <Pressable style={styles.button} onPress={playPreviousSong}>

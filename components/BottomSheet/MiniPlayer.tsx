@@ -7,7 +7,7 @@ import { useState, useEffect } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BlurView } from 'expo-blur';
 import { useColorScheme } from '@/hooks/useColorScheme';
-import { useAudio } from '@/contexts/AudioContext';
+import { useAudioState } from '@/contexts/AudioContext';
 
 export function MiniPlayer({ onPress, song, isPlaying, onPlayPause }: MiniPlayerProps) {
     const insets = useSafeAreaInsets();
@@ -44,7 +44,7 @@ function MiniPlayerContent({ song, isPlaying, onPlayPause }: {
     onPlayPause: () => void;
 }) {
     const colorScheme = useColorScheme();
-    const { playNextSong } = useAudio();
+    const { playNextSong } = useAudioState();
 
     return (
         <ThemedView style={[styles.miniPlayerContent, { backgroundColor: colorScheme === 'light' ? '#ffffffa4' : 'transparent' }]}>

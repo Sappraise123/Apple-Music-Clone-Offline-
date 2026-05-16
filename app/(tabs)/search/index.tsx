@@ -4,7 +4,7 @@ import { CategoryCard } from '@/components/CategoryCard';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { ThemedText } from '@/components/ThemedText';
 import { ThemedView } from '@/components/ThemedView';
-import { useAudio } from '@/contexts/AudioContext';
+import { useAudioLibrary, useAudioStatus, useAudioControls } from '@/contexts/AudioContext';
 import { MusicVisualizer } from '@/components/MusicVisualizer';
 import { useColorScheme } from '@/hooks/useColorScheme';
 
@@ -258,7 +258,9 @@ const categories = [
 
 export default function SearchScreen() {
     const [searchQuery, setSearchQuery] = useState('');
-    const { currentSong, playSound, isPlaying, librarySongs, loadDeviceSongs } = useAudio();
+    const { librarySongs, loadDeviceSongs } = useAudioLibrary();
+    const { currentSong, isPlaying } = useAudioStatus();
+    const { playSound } = useAudioControls();
     const colorScheme = useColorScheme();
 
     // Ensure songs are loaded

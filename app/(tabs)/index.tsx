@@ -6,7 +6,7 @@ import { MaterialIcons, Ionicons } from '@expo/vector-icons';
 import ParallaxScrollView from '@/components/ParallaxScrollView';
 import { ThemedText } from '@/components/ThemedText';
 import { ThemedView } from '@/components/ThemedView';
-import { useAudio } from '@/contexts/AudioContext';
+import { useAudioLibrary, useAudioStatus, useAudioControls } from '@/contexts/AudioContext';
 import { MusicVisualizer } from '@/components/MusicVisualizer';
 import { useColorScheme } from '@/hooks/useColorScheme';
 import { TopBarOverlay } from '@/components/Overlay/TopBarOverlay';
@@ -27,12 +27,14 @@ const GENRE_COLORS = ['#f83046', '#6b8ce9', '#e46689', '#8e75d8', '#dd4a82', '#3
 
 export default function HomeScreen() {
   const router = useRouter();
-  const { currentSong, playSound, isPlaying, librarySongs, artists, albums, genres: dbGenres, syncProgress, loadDeviceSongs } = useAudio();
+  const { librarySongs, artists, albums, genres: dbGenres, loadDeviceSongs } = useAudioLibrary();
+  const { currentSong, isPlaying } = useAudioStatus();
+  const { playSound } = useAudioControls();
   const colorScheme = useColorScheme();
 
   useEffect(() => {
-    // Force resync to wipe stale "Unknown" entries and re-extract real metadata
-    loadDeviceSongs(true);
+    // Sync library on mount, but don't force a full DB wipe every time
+    loadDeviceSongs();
   }, []);
 
   // Format albums from db for the AlbumCard (needs a songData for playback)
@@ -124,9 +126,10 @@ export default function HomeScreen() {
               alignSelf: 'center',
               position: 'absolute',
               top: 80,
-              color: '#fff'
+              color: '#fff',
+              fontWeight: '600'
             }}>
-
+              Apple Music Offline
             </Text>
 
             <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', gap: 10 }}>

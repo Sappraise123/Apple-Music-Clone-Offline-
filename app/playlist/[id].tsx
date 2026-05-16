@@ -13,7 +13,7 @@ import { useLocalSearchParams, useRouter, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { getCachedSongs } from '@/services/mediaScanner';
 import { loadPlaylistsFromStorage, savePlaylistsToStorage, Playlist } from '@/app/(tabs)/new';
-import { useAudio } from '@/contexts/AudioContext';
+import { useAudioControls } from '@/contexts/AudioContext';
 import AddSongsModal from '@/components/AddSongsModal';
 
 const formatDuration = (ms: number | undefined) => {
@@ -27,7 +27,7 @@ const formatDuration = (ms: number | undefined) => {
 export default function PlaylistDetailScreen() {
     const { id } = useLocalSearchParams<{ id: string }>();
     const router = useRouter();
-    const { playSound } = useAudio();
+    const { playSound } = useAudioControls();
 
     const [playlist, setPlaylist] = useState<Playlist | null>(null);
     const [songs, setSongs] = useState<any[]>([]);

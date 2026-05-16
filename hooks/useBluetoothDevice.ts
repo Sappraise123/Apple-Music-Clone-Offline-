@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Platform } from 'react-native';
 
-// Safe import for VolumeManager
+// Safe import for VolumeManager to prevent crashes in Expo Go
 let VolumeManager: any = null;
 try {
     const VolMgr = require('react-native-volume-manager');
@@ -11,57 +11,91 @@ try {
 }
 
 export function useBluetoothDevice() {
-    const [deviceName, setDeviceName] = useState('iPhone'); // Default for UI
+    const [deviceName, setDeviceName] = useState(Platform.OS === 'ios' ? 'iPhone' : 'Speaker');
+
+    const updateDeviceName = useCallback(async () => {
+        if (!VolumeManager) return;
+
+        try {
+            // Check for modern Audio Route API in VolumeManager
+            if (typeof VolumeManager.getAudioRoute === 'function') {
+                const route = await VolumeManager.getAudioRoute();
+                const outputs = route.outputs || [];
+                
+                // Prioritize Bluetooth/Headphone names
+                const bluetoothOutput = outputs.find((o: any) => 
+                    o.type === 'BluetoothA2DP' || 
+                    o.type === 'BluetoothLE' || 
+                    o.type === 'BluetoothHFP' ||
+                    o.type === 'Headphones' ||
+                    o.type === 'AirPlay'
+                );
+
+                if (bluetoothOutput && bluetoothOutput.name) {
+                    setDeviceName(bluetoothOutput.name);
+                    return;
+                }
+                
+                // Fallback to specific built-in names if provided
+                const builtInOutput = outputs.find((o: any) => o.type === 'BuiltInReceiver' || o.type === 'BuiltInSpeaker');
+                if (builtInOutput) {
+                    setDeviceName(Platform.OS === 'ios' ? 'iPhone' : 'Speaker');
+                    return;
+                }
+            }
+
+            // Legacy check fallback
+            if (typeof VolumeManager.isBluetoothConnected === 'function') {
+                const isConnected = await VolumeManager.isBluetoothConnected();
+                if (isConnected) {
+                    setDeviceName('Bluetooth Audio');
+                    return;
+                }
+            }
+
+            // Default fallback
+            setDeviceName(Platform.OS === 'ios' ? 'iPhone' : 'Speaker');
+        } catch (error) {
+            console.warn('Error fetching audio route:', error);
+        }
+    }, []);
 
     useEffect(() => {
         let isMounted = true;
 
-        const checkRoute = async () => {
-            if (!isMounted) return;
+        // Initial check
+        updateDeviceName();
 
+        // Listen for Route Changes (instant update when headphones connect/disconnect)
+        let routeSubscription: any;
+        if (VolumeManager && typeof VolumeManager.addAudioRouteChangeListener === 'function') {
             try {
-                // On iOS, we usually show the current device name or "Bluetooth" 
-                // if we can't get the specific name without specialized libraries.
-                // For this UI demo, we'll use a smart fallback.
-                
-                if (Platform.OS === 'ios') {
-                    setDeviceName('iPhone');
-                } else {
-                    setDeviceName('Speaker');
-                }
-
-                // If VolumeManager has specific Bluetooth detection, we use it
-                if (VolumeManager && typeof VolumeManager.isBluetoothConnected === 'function') {
-                    const isConnected = await VolumeManager.isBluetoothConnected();
-                    if (isConnected && isMounted) {
-                        // If connected but we don't have the library for the name,
-                        // we'll show "Bluetooth Audio" or a common high-end name 
-                        // as a placeholder that looks better than "Px8"
-                        setDeviceName('Bluetooth Audio');
-                    }
-                }
-            } catch (error) {
-                console.warn('Error checking bluetooth route:', error);
+                routeSubscription = VolumeManager.addAudioRouteChangeListener(() => {
+                    if (isMounted) updateDeviceName();
+                });
+            } catch (err) {
+                console.warn('Could not add AudioRouteChangeListener:', err);
             }
-        };
+        }
 
-        checkRoute();
-
-        // Optional: Listen for volume/route changes if library supports it
-        let subscription: any;
-        if (VolumeManager && typeof VolumeManager.addVolumeListener === 'function') {
-            subscription = VolumeManager.addVolumeListener(() => {
-                checkRoute();
+        // Keep volume listener as secondary backup if route listener fails
+        let volumeSubscription: any;
+        if (!routeSubscription && VolumeManager && typeof VolumeManager.addVolumeListener === 'function') {
+            volumeSubscription = VolumeManager.addVolumeListener(() => {
+                if (isMounted) updateDeviceName();
             });
         }
 
         return () => {
             isMounted = false;
-            if (subscription && typeof subscription.remove === 'function') {
-                subscription.remove();
+            if (routeSubscription && typeof routeSubscription.remove === 'function') {
+                routeSubscription.remove();
+            }
+            if (volumeSubscription && typeof volumeSubscription.remove === 'function') {
+                volumeSubscription.remove();
             }
         };
-    }, []);
+    }, [updateDeviceName]);
 
     return deviceName;
 }

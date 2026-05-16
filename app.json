@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "apple-music-sheet-ui",
+    "name": "Apple Music Offline",
     "slug": "apple-music-sheet-ui",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -19,7 +19,20 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#ffffff"
-      }
+      },
+      "package": "com.sappraise123.applemusicsheetui",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "data": {
+            "scheme": "myapp"
+          },
+          "category": [
+            "DEFAULT",
+            "BROWSABLE"
+          ]
+        }
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -27,7 +40,8 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
-      "expo-router"
+      "expo-router",
+      "expo-build-properties"
     ],
     "experiments": {
       "typedRoutes": true
