@@ -22,7 +22,7 @@ A premium **offline music player** for Android built with React Native & Expo, f
 
 For a deep dive into the architecture, services, and data model:
 
-👉 [Full Project Documentation](https://github.com/Sappraise123/Apple-Music-Clone-Offline-/blob/master/DOCUMENTATION.md)
+👉 [Full Project Documentation](https://github.com/Sappraise123/Melodify/blob/master/DOCUMENTATION.md)
 
 ---
 
@@ -38,8 +38,8 @@ For a deep dive into the architecture, services, and data model:
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/Sappraise123/Apple-Music-Clone-Offline-.git
-cd Apple-Music-Clone-Offline-
+git clone https://github.com/Sappraise123/Melodify.git
+cd Melodify
 
 # 2. Install dependencies
 npm install
